@@ -1,0 +1,10 @@
+.env
+*.log
+*.exe
+coverage.out
+bin/
+dist/
+tmp/
+.gocache/
+.gomodcache/
+.goenv

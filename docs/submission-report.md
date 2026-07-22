@@ -10,12 +10,12 @@ This project implements the Metrics Event Ingestion Server from the PRD. It is a
 | --- | --- | --- |
 | FR-01 | Subscribe to configurable Redis Pub/Sub channel on startup | `cmd/server/main.go` starts ingestion with `REDIS_CHANNEL`; `internal/pkg/redis/client.go` subscribes to the channel. |
 | FR-02 | Parse incoming messages as JSON and store in PostgreSQL | `internal/service/service.go` validates JSON and calls repository `Save`. |
-| FR-03 | Store `job_id`, channel, raw JSONB payload, and received timestamp | `migrations/000001_create_job_events.up.sql` defines the required columns; `internal/pkg/postgres/client.go` inserts them. |
-| FR-04 | Expose `GET /health` returning 200 OK | `internal/handler/handler.go` registers and implements `/health`. |
-| FR-05 | Expose `GET /events/:job_id` | `internal/handler/handler.go` and `internal/pkg/postgres/client.go` implement job-specific event retrieval. |
+| FR-03 | Store `job_id`, channel, raw JSONB payload, and received timestamp | `migrations/000001_create_job_events.up.sql` defines the required columns; `internal/repository/database.go` inserts them. |
+| FR-04 | Expose `GET /health` returning 200 OK | `internal/handler/handler.go` registers `/health`; it returns 200 only when Redis and Postgres are healthy. |
+| FR-05 | Expose `GET /events/:job_id` | `internal/handler/handler.go` and `internal/repository/database.go` implement job-specific event retrieval. |
 | FR-06 | Expose `GET /events` with optional `channel` and `limit` | Handler parses query parameters and repository filters by channel when supplied. |
 | FR-07 | Reconnect to Redis automatically on connection loss | Redis subscriber loop reconnects after subscription failure/closure. |
-| FR-08 | Log failed DB writes without dropping silently | Service logs ingestion/save errors using structured `slog`. |
+| FR-08 | Log failed DB writes without dropping silently | Service retries failed saves with bounded backoff and logs each failure using `zerolog`. |
 | FR-09 | Run database migrations on startup | `cmd/server/main.go` calls `postgres.RunMigrations` before starting HTTP service. |
 
 ## Architecture
@@ -24,9 +24,21 @@ The project follows the clean architecture guidance in the PRD:
 
 - `internal/handler` owns the HTTP layer and defines the service interface it consumes.
 - `internal/service` owns business logic and defines repository/subscriber interfaces it consumes.
-- `internal/pkg/postgres` implements PostgreSQL data access.
+- `internal/repository` implements PostgreSQL data access.
+- `internal/pkg/postgres` owns PostgreSQL connection bootstrapping only.
 - `internal/pkg/redis` implements Redis Pub/Sub subscription.
 - `cmd/server/main.go` wires all concrete dependencies together.
+
+## Mentor Feedback Updates
+
+- Replaced `slog` with `github.com/rs/zerolog`.
+- Moved the concrete repository implementation from `internal/pkg/postgres` to `internal/repository`.
+- Updated `/health` to check both Redis and Postgres and return `503 Service Unavailable` when unhealthy.
+- Added bounded retry with backoff around failed database writes.
+- Added graceful shutdown waiting for the ingestion goroutine.
+- Added env-driven HTTP timeout settings.
+- Added env-driven Redis reconnect delay and Postgres pool sizing.
+- Added a maximum payload size guard before JSON validation.
 
 ## Validation Performed
 
@@ -42,7 +54,7 @@ curl.exe http://localhost:8080/health
 Expected health output:
 
 ```json
-{"redis":"ok","status":"ok"}
+{"status":"ok","redis":"ok","postgres":"ok"}
 ```
 
 Manual ingestion test:

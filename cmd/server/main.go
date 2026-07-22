@@ -3,55 +3,59 @@ package main
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
+	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/rs/zerolog"
 
 	"metrics-server/internal/config"
 	"metrics-server/internal/handler"
 	"metrics-server/internal/pkg/postgres"
 	redisclient "metrics-server/internal/pkg/redis"
+	"metrics-server/internal/repository"
 	"metrics-server/internal/service"
 )
 
 func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	logger := zerolog.New(os.Stdout).With().Timestamp().Logger()
 
 	cfg, err := config.Load()
 	if err != nil {
-		logger.Error("failed to load config", "error", err)
+		logger.Error().Err(err).Msg("failed to load config")
 		os.Exit(1)
 	}
 
 	rootCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	pool, err := postgres.NewPool(rootCtx, cfg.DatabaseURL)
+	pool, err := postgres.NewPool(rootCtx, cfg.DatabaseURL, cfg.DBMaxConns, cfg.DBMinConns)
 	if err != nil {
-		logger.Error("failed to connect to postgres", "error", err)
+		logger.Error().Err(err).Msg("failed to connect to postgres")
 		os.Exit(1)
 	}
 	defer pool.Close()
 
 	if err := postgres.RunMigrations(rootCtx, pool, cfg.MigrationsDir); err != nil {
-		logger.Error("failed to run migrations", "error", err)
+		logger.Error().Err(err).Msg("failed to run migrations")
 		os.Exit(1)
 	}
 
-	store := postgres.NewStore(pool)
+	store := repository.NewStore(pool)
 	redisClient := redisclient.NewClient(cfg.RedisAddr, cfg.RedisPassword, cfg.RedisDB)
 	defer redisClient.Close()
 
-	redisSub := redisclient.NewSubscriber(redisClient, cfg.RedisChannel, logger)
+	redisSub := redisclient.NewSubscriber(redisClient, cfg.RedisChannel, cfg.RedisReconnectDelay, logger)
 	svc := service.NewEventService(
 		store,
 		redisSub,
 		service.WithChannel(cfg.RedisChannel),
 		service.WithLogger(logger),
+		service.WithMaxPayloadBytes(cfg.MaxPayloadBytes),
 	)
 	h := handler.New(svc)
 
@@ -59,9 +63,12 @@ func main() {
 	router.Use(gin.Logger(), gin.Recovery())
 	h.RegisterRoutes(router)
 
+	var ingestionWG sync.WaitGroup
+	ingestionWG.Add(1)
 	go func() {
+		defer ingestionWG.Done()
 		if err := svc.StartIngestion(rootCtx); err != nil && !errors.Is(err, context.Canceled) {
-			logger.Error("event ingestion stopped", "error", err)
+			logger.Error().Err(err).Msg("event ingestion stopped")
 		}
 	}()
 
@@ -73,9 +80,9 @@ func main() {
 	}
 
 	go func() {
-		logger.Info("metrics server listening", "addr", cfg.HTTPAddr)
+		logger.Info().Str("addr", cfg.HTTPAddr).Msg("metrics server listening")
 		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			logger.Error("http server failed", "error", err)
+			logger.Error().Err(err).Msg("http server failed")
 			stop()
 		}
 	}()
@@ -86,8 +93,21 @@ func main() {
 	defer cancel()
 
 	if err := server.Shutdown(shutdownCtx); err != nil {
-		logger.Error("http shutdown failed", "error", err)
+		logger.Error().Err(err).Msg("http shutdown failed")
 		os.Exit(1)
 	}
-	logger.Info("metrics server stopped")
+
+	waitDone := make(chan struct{})
+	go func() {
+		ingestionWG.Wait()
+		close(waitDone)
+	}()
+
+	select {
+	case <-waitDone:
+	case <-time.After(cfg.ShutdownTimeout):
+		logger.Warn().Msg("timed out waiting for ingestion shutdown")
+	}
+
+	logger.Info().Msg("metrics server stopped")
 }

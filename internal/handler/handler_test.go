@@ -15,6 +15,7 @@ import (
 type mockService struct {
 	events []models.Event
 	err    error
+	health models.HealthStatus
 }
 
 func (m *mockService) GetByJobID(ctx context.Context, jobID string, limit int) ([]models.Event, error) {
@@ -25,8 +26,11 @@ func (m *mockService) GetAll(ctx context.Context, ch string, limit int) ([]model
 	return m.events, m.err
 }
 
-func (m *mockService) HealthCheck(ctx context.Context) map[string]string {
-	return map[string]string{"status": "ok"}
+func (m *mockService) HealthCheck(ctx context.Context) models.HealthStatus {
+	if m.health.Status == "" {
+		return models.HealthStatus{Healthy: true, Status: "ok", Redis: "ok", Postgres: "ok"}
+	}
+	return m.health
 }
 
 func TestGetByJobID_Returns200(t *testing.T) {
@@ -94,5 +98,28 @@ func TestHealth_Returns200(t *testing.T) {
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", w.Code)
+	}
+}
+
+func TestHealth_Returns503WhenUnhealthy(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	h := New(&mockService{
+		health: models.HealthStatus{
+			Healthy:  false,
+			Status:   "unhealthy",
+			Redis:    "ok",
+			Postgres: "error",
+		},
+	})
+	r := gin.New()
+	r.GET("/health", h.Health)
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/health", nil)
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503, got %d", w.Code)
 	}
 }

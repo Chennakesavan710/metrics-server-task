@@ -2,16 +2,16 @@ package redis
 
 import (
 	"context"
-	"log/slog"
 	"time"
 
 	goredis "github.com/redis/go-redis/v9"
+	"github.com/rs/zerolog"
 )
 
 type Subscriber struct {
 	client         *goredis.Client
 	channel        string
-	logger         *slog.Logger
+	logger         zerolog.Logger
 	reconnectDelay time.Duration
 }
 
@@ -23,16 +23,15 @@ func NewClient(addr, password string, db int) *goredis.Client {
 	})
 }
 
-func NewSubscriber(client *goredis.Client, channel string, logger *slog.Logger) *Subscriber {
-	if logger == nil {
-		logger = slog.Default()
+func NewSubscriber(client *goredis.Client, channel string, reconnectDelay time.Duration, logger zerolog.Logger) *Subscriber {
+	if reconnectDelay <= 0 {
+		reconnectDelay = 2 * time.Second
 	}
-
 	return &Subscriber{
 		client:         client,
 		channel:        channel,
 		logger:         logger,
-		reconnectDelay: 2 * time.Second,
+		reconnectDelay: reconnectDelay,
 	}
 }
 
@@ -48,7 +47,7 @@ func (s *Subscriber) Listen(ctx context.Context, fn func(payload []byte)) error 
 
 		pubsub := s.client.Subscribe(ctx, s.channel)
 		if err := pubsub.Ping(ctx); err != nil {
-			s.logger.Error("redis subscribe failed", "channel", s.channel, "error", err)
+			s.logger.Error().Err(err).Str("channel", s.channel).Msg("redis subscribe failed")
 			_ = pubsub.Close()
 			if !sleepOrDone(ctx, s.reconnectDelay) {
 				return ctx.Err()
@@ -56,7 +55,7 @@ func (s *Subscriber) Listen(ctx context.Context, fn func(payload []byte)) error 
 			continue
 		}
 
-		s.logger.Info("subscribed to redis channel", "channel", s.channel)
+		s.logger.Info().Str("channel", s.channel).Msg("subscribed to redis channel")
 		messages := pubsub.Channel()
 
 		for {
@@ -66,7 +65,7 @@ func (s *Subscriber) Listen(ctx context.Context, fn func(payload []byte)) error 
 				return ctx.Err()
 			case msg, ok := <-messages:
 				if !ok {
-					s.logger.Warn("redis subscription closed", "channel", s.channel)
+					s.logger.Warn().Str("channel", s.channel).Msg("redis subscription closed")
 					_ = pubsub.Close()
 					if !sleepOrDone(ctx, s.reconnectDelay) {
 						return ctx.Err()

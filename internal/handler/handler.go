@@ -13,7 +13,7 @@ import (
 type Service interface {
 	GetByJobID(ctx context.Context, jobID string, limit int) ([]models.Event, error)
 	GetAll(ctx context.Context, channel string, limit int) ([]models.Event, error)
-	HealthCheck(ctx context.Context) map[string]string
+	HealthCheck(ctx context.Context) models.HealthStatus
 }
 
 type Handler struct {
@@ -31,7 +31,13 @@ func (h *Handler) RegisterRoutes(r gin.IRouter) {
 }
 
 func (h *Handler) Health(c *gin.Context) {
-	c.JSON(http.StatusOK, h.svc.HealthCheck(c.Request.Context()))
+	health := h.svc.HealthCheck(c.Request.Context())
+	statusCode := http.StatusOK
+	if !health.Healthy {
+		statusCode = http.StatusServiceUnavailable
+	}
+
+	c.JSON(statusCode, health)
 }
 
 func (h *Handler) GetByJobID(c *gin.Context) {

@@ -10,12 +10,19 @@ import (
 )
 
 type mockRepo struct {
-	saved   []models.Event
-	getErr  error
-	saveErr error
+	saved     []models.Event
+	getErr    error
+	saveErr   error
+	pingErr   error
+	saveCalls int
+}
+
+func (m *mockRepo) Ping(ctx context.Context) error {
+	return m.pingErr
 }
 
 func (m *mockRepo) Save(ctx context.Context, e models.Event) error {
+	m.saveCalls++
 	if m.saveErr != nil {
 		return m.saveErr
 	}
@@ -140,10 +147,57 @@ func TestHealthCheck_ReturnsRedisStatus(t *testing.T) {
 	svc := NewEventService(&mockRepo{}, &mockSubscriber{})
 
 	health := svc.HealthCheck(context.Background())
-	if health["status"] != "ok" {
-		t.Fatalf("expected status ok, got %s", health["status"])
+	if !health.Healthy {
+		t.Fatal("expected healthy status")
 	}
-	if health["redis"] != "ok" {
-		t.Fatalf("expected redis ok, got %s", health["redis"])
+	if health.Status != "ok" {
+		t.Fatalf("expected status ok, got %s", health.Status)
+	}
+	if health.Redis != "ok" {
+		t.Fatalf("expected redis ok, got %s", health.Redis)
+	}
+	if health.Postgres != "ok" {
+		t.Fatalf("expected postgres ok, got %s", health.Postgres)
+	}
+}
+
+func TestHealthCheck_ReturnsUnhealthyOnPostgresError(t *testing.T) {
+	svc := NewEventService(&mockRepo{pingErr: errors.New("db down")}, &mockSubscriber{})
+
+	health := svc.HealthCheck(context.Background())
+	if health.Healthy {
+		t.Fatal("expected unhealthy status")
+	}
+	if health.Status != "unhealthy" {
+		t.Fatalf("expected unhealthy status, got %s", health.Status)
+	}
+	if health.Postgres != "error" {
+		t.Fatalf("expected postgres error, got %s", health.Postgres)
+	}
+}
+
+func TestIngestPayload_RejectsOversizedPayload(t *testing.T) {
+	repo := &mockRepo{}
+	svc := NewEventService(repo, &mockSubscriber{}, WithMaxPayloadBytes(10))
+
+	err := svc.ingestPayload(context.Background(), []byte(`{"job_id":"job-1"}`))
+	if err == nil {
+		t.Fatal("expected error, got nil")
+	}
+	if repo.saveCalls != 0 {
+		t.Fatalf("expected no save attempts, got %d", repo.saveCalls)
+	}
+}
+
+func TestIngestPayload_RetriesSaveFailure(t *testing.T) {
+	repo := &mockRepo{saveErr: errors.New("db write failed")}
+	svc := NewEventService(repo, &mockSubscriber{}, WithSaveRetry(3, 0))
+
+	err := svc.ingestPayload(context.Background(), []byte(`{"job_id":"job-1"}`))
+	if err == nil {
+		t.Fatal("expected error, got nil")
+	}
+	if repo.saveCalls != 3 {
+		t.Fatalf("expected 3 save attempts, got %d", repo.saveCalls)
 	}
 }

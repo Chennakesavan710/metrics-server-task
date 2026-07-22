@@ -10,7 +10,8 @@ This project implements the PRD for a lightweight Go service that consumes JSON 
 - Gin exposes `GET /health`, `GET /events/:job_id`, and `GET /events?channel=&limit=`.
 - Startup runs SQL migrations automatically.
 - Redis subscription reconnects after connection loss.
-- Failed database writes are logged.
+- Failed database writes are retried with bounded backoff and logged.
+- Health checks verify both Redis and PostgreSQL.
 
 ## Initial Setup
 
@@ -61,7 +62,14 @@ go run ./cmd/server
 | `REDIS_PASSWORD` | No | empty | Redis password |
 | `REDIS_DB` | No | `0` | Redis database number |
 | `REDIS_CHANNEL` | No | `metrics.events` | Pub/Sub channel to subscribe to |
+| `REDIS_RECONNECT_DELAY_MS` | No | `2000` | Delay between Redis reconnect attempts |
 | `MIGRATIONS_DIR` | No | `migrations` | Directory containing `.up.sql` migrations |
+| `DB_MAX_CONNS` | No | `10` | Maximum PostgreSQL pool connections |
+| `DB_MIN_CONNS` | No | `0` | Minimum PostgreSQL pool connections |
+| `MAX_PAYLOAD_BYTES` | No | `1048576` | Maximum accepted Redis event payload size |
+| `READ_TIMEOUT_SECONDS` | No | `10` | HTTP read timeout |
+| `WRITE_TIMEOUT_SECONDS` | No | `10` | HTTP write timeout |
+| `SHUTDOWN_TIMEOUT_SECONDS` | No | `10` | Graceful shutdown timeout |
 
 ## API
 
@@ -69,6 +77,12 @@ Health check:
 
 ```powershell
 curl.exe http://localhost:8080/health
+```
+
+Expected healthy response:
+
+```json
+{"status":"ok","redis":"ok","postgres":"ok"}
 ```
 
 Get all events:
@@ -127,5 +141,7 @@ docker compose up --build
 
 - `internal/service` defines the repository and Redis interfaces it consumes.
 - `internal/handler` defines the service interface it consumes.
-- Concrete Postgres and Redis implementations are only wired in `cmd/server/main.go`.
+- `internal/repository` implements PostgreSQL event persistence and queries.
+- `internal/pkg/postgres` owns PostgreSQL connection bootstrapping.
+- Concrete repository and Redis implementations are only wired in `cmd/server/main.go`.
 - This keeps the code aligned with the PRD's clean architecture requirement and makes unit tests use mocks instead of real infrastructure.

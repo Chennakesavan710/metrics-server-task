@@ -30,8 +30,15 @@ services:
       DATABASE_URL: postgres://metrics:metrics@postgres:5432/metrics?sslmode=disable
       REDIS_ADDR: redis:6379
       REDIS_CHANNEL: metrics.events
+      REDIS_RECONNECT_DELAY_MS: 2000
       MIGRATIONS_DIR: migrations
       GIN_MODE: release
+      DB_MAX_CONNS: 10
+      DB_MIN_CONNS: 0
+      MAX_PAYLOAD_BYTES: 1048576
+      READ_TIMEOUT_SECONDS: 10
+      WRITE_TIMEOUT_SECONDS: 10
+      SHUTDOWN_TIMEOUT_SECONDS: 10
     ports:
       - "8080:8080"
     depends_on:
